@@ -1,0 +1,218 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- UTILITY FUNCTIONS ---
+    // Note: Complex logic (loops, variables) is delegated to Cloud Functions.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    // Check if the user is an Admin (role set via custom claims by Cloud Function)
+    function isAdmin() {
+      return request.auth.token.role == 'admin';
+    }
+    
+    // Check if the user is a Vendor/Seller (role set via custom claims by Cloud Function)
+    function isVendor() {
+      return request.auth.token.role == 'vendor';
+    }
+    
+    // --- 1. USER PROFILES/ROLES (/users/{userId}) ---
+    match /users/{userId} {
+      // Read: A user can read their own profile, Admins can read all.
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      
+      // Create: Only allows creation if the document ID matches the authenticated user's UID.
+      allow create: if request.auth.uid == userId;
+      
+      // Update: User can update their own profile, but cannot change 'admin' or 'vendor' status.
+      allow update: if request.auth.uid == userId 
+                    && !('admin' in request.resource.data.diff(resource.data).affectedKeys())
+                    && !('vendor' in request.resource.data.diff(resource.data).affectedKeys());
+      
+      // Delete: Admin only (for moderation).
+      allow delete: if isAdmin();
+    }
+    
+    // --- 2. PRODUCT CATALOGUE (/products/{productId}) ---
+    match /products/{productId} {
+      // Read: Publicly readable.
+      allow read: if true;
+      
+      // Create: Only Vendors can create new products.
+      allow create: if isVendor() && request.resource.data.vendorId == request.auth.uid;
+      
+      // Update/Delete: Only the product's owner (Vendor) or an Admin can modify/delete.
+      allow update, delete: if (isVendor() && resource.data.vendorId == request.auth.uid) || isAdmin();
+    }
+    
+    // --- 3. ORDERS COLLECTION (/orders/{orderId}) ---
+    // CRITICAL: All writes (create, update, delete) are BLOCKED from the client 
+    // to force transactional integrity checks (price, total) via Cloud Functions.
+    match /orders/{orderId} {
+      function isOrderOwner() {
+        return isSignedIn() && resource.data.userId == request.auth.uid;
+      }
+      
+      // Read: Only the customer who placed the order, the Vendor, or an Admin can read.
+      allow read: if isAdmin() || isVendor() || isOrderOwner();
+      
+      // Writes: Completely blocked from the client.
+      allow write: if false; 
+    }
+    
+    // --- 4. USER CARTS (/carts/{userId}) ---
+    match /carts/{userId} {
+      // Read/Write: Only the user can access their own cart.
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+      
+      // Update/Create: Additional simple data validation.
+      allow update, create: if isSignedIn()
+                            && request.auth.uid == userId
+                            && request.resource.data.products is list
+                            && request.resource.data.total is number;
+      
+      // Delete: Prevent client deletion (e.g., delete on checkout is handled by function).
+      allow delete: if false;
+    }
+    
+    // --- 5. CATEGORIES COLLECTION (/categories/{categoryId}) ---
+    match /categories/{categoryId} {
+      allow read: if true; // Publicly readable
+      allow write: if isAdmin(); // Admin only write
+    }
+    
+    // --- 6. WISHLISTS COLLECTION (/wishlists/{userId}) ---
+    match /wishlists/{userId} {
+      // Read/Write: Only the user can access their own wishlist.
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+      
+      // Simple validation for the list of product IDs.
+      allow update, create: if isSignedIn() 
+                            && request.auth.uid == userId 
+                            && request.resource.data.productIds is list;
+      
+      allow delete: if false;
+    }
+
+    // --- 7. PRODUCT REVIEWS (/reviews/{reviewId}) ---
+    match /reviews/{reviewId} {
+      allow read: if true; // Publicly readable
+      
+      function isReviewOwner() {
+        return isSignedIn() && resource.data.userId == request.auth.uid;
+      }
+      
+      // Create: Any signed-in user can create a review if it validates
+      allow create: if isSignedIn() 
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.rating is number 
+                    && request.resource.data.rating >= 1
+                    && request.resource.data.rating <= 5;
+      
+      // Update/Delete: Only the owner or an Admin can modify/delete.
+      allow update, delete: if isReviewOwner() || isAdmin();
+    }
+    
+    // --- 8. VENDOR INVENTORY MANAGEMENT (Private) (/vendors/{vendorId}/inventory/{productId}) ---
+    // This collection is intended for internal vendor use (e.g., stock levels, vendor-specific pricing).
+    match /vendors/{vendorId}/inventory/{productId} {
+        // Read/Write: Only the matched Vendor can access their private inventory.
+        allow read, write: if isVendor() && request.auth.uid == vendorId;
+    }
+    
+    // --- 9. PUBLIC VENDOR PROFILES (/vendors_public/{vendorId}) ---
+    match /vendors_public/{vendorId} {
+      allow read: if true; // Publicly readable
+      
+      // Update: Only the matched Vendor or an Admin can update. 
+      // Prevents client from changing their `uid` or calculated `rating`.
+      allow update: if (isVendor() && request.auth.uid == vendorId) || isAdmin()
+                    && !('uid' in request.resource.data.diff(resource.data).affectedKeys())
+                    && !('rating' in request.resource.data.diff(resource.data).affectedKeys());
+      
+      // Create/Delete: Admin only.
+      allow create, delete: if isAdmin();
+    }
+
+    // --- 10. SUPPORT CHAT (Customer to Admin) (/support_chats/{chatId}/messages/{messageId}) ---
+    match /support_chats/{chatId} {
+      function isChatInitiator() {
+        return isSignedIn() && resource.data.userId == request.auth.uid;
+      }
+
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+
+      allow read: if isAdmin() || isChatInitiator();
+      allow update: if isAdmin();
+      
+      match /messages/{messageId} {
+        function isAllowedInSupportChat() {
+          // Get the parent chat document to check participation
+          let chat = get(/databases/$(database)/documents/support_chats/$(chatId)).data;
+          return isSignedIn() && (chat.userId == request.auth.uid || isAdmin());
+        }
+
+        allow read: if isAllowedInSupportChat();
+        allow write: if isAllowedInSupportChat()
+                      && request.resource.data.senderId == request.auth.uid
+                      && request.resource.data.text is string;
+      }
+    }
+    
+    // --- 11. DEDICATED REPORTING SYSTEM (/reports/{reportId}) ---
+    match /reports/{reportId} {
+      allow read, update, delete: if isAdmin(); // Admin can manage reports
+      
+      // Any signed-in user can create a report
+      allow create: if isSignedIn() 
+                    && request.resource.data.reporterId == request.auth.uid
+                    && request.resource.data.reportedEntityType in ['product', 'review', 'vendor', 'user', 'conversation'];
+    }
+
+    // --- 12. SELLER/BUYER MESSAGING SYSTEM (/conversations/{conversationId}/messages/{messageId}) ---
+    match /conversations/{conversationId} {
+      function isParticipant() {
+        return isSignedIn() 
+               && (resource.data.buyerId == request.auth.uid || resource.data.vendorId == request.auth.uid);
+      }
+      
+      // Create: Must be authenticated and initiating as either buyer or vendor.
+      allow create: if isSignedIn() 
+                    && (request.auth.uid == request.resource.data.buyerId || request.auth.uid == request.resource.data.vendorId);
+
+      allow read: if isParticipant();
+      allow update, delete: if false; // Messages go in the subcollection.
+
+      match /messages/{messageId} {
+        function isConversationParticipant() {
+          let conversation = get(/databases/$(database)/documents/conversations/$(conversationId)).data;
+          return isSignedIn() 
+                 && (conversation.buyerId == request.auth.uid || conversation.vendorId == request.auth.uid);
+        }
+
+        allow read: if isConversationParticipant();
+        allow write: if isConversationParticipant()
+                      && request.resource.data.senderId == request.auth.uid
+                      && request.resource.data.text is string;
+      }
+    }
+    
+    // --- 13. AUDIT LOGS (/activities/{activityId}) ---
+    match /activities/{activityId} {
+      allow read: if isAdmin(); // Only Admins can read the audit logs
+      
+      // Anyone (signed in or not) can create a log entry for auditing purposes.
+      allow create: if request.resource.data.keys().hasAll(['type', 'timestamp']);
+      
+      allow update, delete: if false; // Cannot modify/delete audit logs.
+    }
+
+    // --- 14. DENIAL FALLBACK ---
+    // Deny access to any collection or path not explicitly allowed above.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,15 @@
+[debug] [2025-11-22T20:04:04.726Z] ----------------------------------------------------------------------
+[debug] [2025-11-22T20:04:07.842Z] Command:       E:\Program Files\nodejs\node.exe C:\Users\USER AD\AppData\Roaming\npm\node_modules\firebase-tools\lib\bin\firebase.js login
+[debug] [2025-11-22T20:04:07.843Z] CLI Version:   14.26.0
+[debug] [2025-11-22T20:04:07.844Z] Platform:      win32
+[debug] [2025-11-22T20:04:07.844Z] Node Version:  v24.9.0
+[debug] [2025-11-22T20:04:07.845Z] Time:          Sun Nov 23 2025 00:04:07 GMT+0400 (Gulf Standard Time)
+[debug] [2025-11-22T20:04:07.846Z] ----------------------------------------------------------------------
+[debug] 
+[info] Already logged in as abdoulhicu8@gmail.com
+[debug] [2025-11-22T20:04:45.352Z] Error: Timed out.
+    at Timeout._onTimeout (C:\Users\USER AD\AppData\Roaming\npm\node_modules\firebase-tools\lib\utils.js:275:49)
+    at listOnTimeout (node:internal/timers:608:17)
+    at process.processTimers (node:internal/timers:543:7)
+[error] 
+[error] Error: An unexpected error has occurred.
